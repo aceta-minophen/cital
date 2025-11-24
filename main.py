@@ -1,157 +1,112 @@
-"""Main entry point for the chatbot"""
-import os
-from config import settings
-from graph import ChatWorkflow
-from langchain_core.messages import HumanMessage
+# main.py
+import sys
+from typing import Any, Dict, List
 
-# Set environment
-os.environ["LANGCHAIN_TRACING_V2"] = settings.LANGCHAIN_TRACING
+from graph import ChatWorkflow  # adjust if your path is different
 
-def display_state_info(state: dict):
-    """Display current state information"""
-    messages = state.get("messages", [])
-    summary = state.get("summary", "")
-    context = state.get("retrieved_context", "")
-    
-    from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
-    
-    system_count = sum(1 for m in messages if isinstance(m, SystemMessage))
-    human_count = sum(1 for m in messages if isinstance(m, HumanMessage))
-    ai_count = sum(1 for m in messages if isinstance(m, AIMessage))
-    
-    print(f"\n{'='*60}")
-    print(f"[State Info]")
-    print(f"Total messages: {len(messages)}")
-    print(f"  - System: {system_count}, Human: {human_count}, AI: {ai_count}")
-    print(f"Summary: {'Yes' if summary else 'No'} ({len(summary)} chars)" if summary else "Summary: No")
-    print(f"Context: {'Yes' if context else 'No'} ({len(context)} chars)" if context else "Context: No")
-    print(f"{'='*60}\n")
 
-def main():
-    """Main chat loop"""
-    print("="*60)
-    print("LangGraph RAG Chatbot - Leave Policy Assistant")
-    print("="*60)
-    print("Using ChromaDB vector store (local, persistent)")
-    print("="*60)
-    
-    # Initialize workflow
-    try:
-        workflow = ChatWorkflow()
-        app = workflow.get_app()
-    except Exception as e:
-        print(f"\n[CRITICAL ERROR: {e}]")
-        import traceback
-        print(traceback.format_exc())
-        return
-    
-    config = {"configurable": {"thread_id": settings.DEFAULT_THREAD_ID}}
-    
-    # Show ChromaDB stats
-    stats = workflow.vector_store_service.get_collection_stats()
-    if stats:
-        print(f"[ChromaDB Collection: {stats['name']}]")
-        print(f"[Documents in collection: {stats['count']}]")
-    
-    print("="*60)
-    print(f"Config: Summarize after {settings.SUMMARIZATION_THRESHOLD} messages")
-    print(f"Config: Keep {settings.KEEP_RECENT_MESSAGES} recent messages")
-    print(f"Config: Retrieve top {settings.TOP_K_RETRIEVAL} documents")
-    print("="*60)
-    print("\nCommands:")
-    print("  'exit' or 'quit' - End conversation")
-    print("  'state' - View current state")
-    print("  'summary' - View conversation summary")
-    print("  'stats' - View ChromaDB statistics")
-    print("  'reset' - Delete and rebuild vector store")
-    print("-"*60)
-    
+def extract_assistant_text(messages: List[Any]) -> str:
+    """
+    Get the last assistant message content from a messages list.
+    Works with dict-style messages or LangChain-style messages.
+    """
+    if not messages:
+        return ""
+
+    last = messages[-1]
+
+    # Dict-style: {"role": "assistant", "content": "..."}
+    if isinstance(last, dict) and "content" in last:
+        return last["content"]
+
+    # LangChain style (AIMessage)
+    if hasattr(last, "content"):
+        return last.content
+
+    return str(last)
+
+
+def main() -> None:
+    # Initialize the workflow & graph
+    print("🔧 Starting HR Leave Assistant (LangGraph)...")
+    workflow = ChatWorkflow()
+    app = workflow.get_app()
+
+    print("\n✅ Assistant is ready.")
+    print("Type 'exit', 'quit', or 'q' to leave.\n")
+
+    # Ask for employee ID once (optional for generic policy Qs)
+    employee_id = input(
+        "Enter your employee ID (e.g. EMP001), or leave blank for generic questions: "
+    ).strip()
+    if employee_id:
+        print(f"Using employee_id = {employee_id}")
+    else:
+        print("No employee_id provided – I will still answer general policy questions.\n")
+
+    # Choose a thread_id for the checkpointer
+    # For a CLI, one per process is fine; we can also key it by employee.
+    thread_id = employee_id or "cli-session"
+
+    messages: List[Dict[str, str]] = []
+
     while True:
-        user_input = input("\nYou: ").strip()
-        
-        if user_input.lower() in ["exit", "quit"]:
-            print("\nGoodbye! 👋")
-            # Close connections before exiting
-            workflow.vector_store_service._close_connections()
+        try:
+            user_input = input("\nYou: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n\n👋 Exiting. Bye!")
             break
-        
-        if user_input.lower() == "reset":
-            try:
-                print("\n[Resetting ChromaDB vector store...]")
-                workflow.reset_vector_store()  # Use workflow method
-                print("[Vector store reset complete!]")
-                
-                # Update stats
-                stats = workflow.vector_store_service.get_collection_stats()
-                if stats:
-                    print(f"[New collection has {stats['count']} documents]")
-            except Exception as e:
-                print(f"Error resetting: {e}")
-                import traceback
-                print(traceback.format_exc())
-            continue
-        
-        if user_input.lower() == "stats":
-            try:
-                stats = workflow.vector_store_service.get_collection_stats()
-                if stats:
-                    print(f"\n[ChromaDB Statistics]")
-                    print(f"Collection: {stats['name']}")
-                    print(f"Documents: {stats['count']}")
-                else:
-                    print("[Could not retrieve stats]")
-            except Exception as e:
-                print(f"Error: {e}")
-            continue
-        
-        if user_input.lower() == "state":
-            try:
-                current_state = app.get_state(config)
-                display_state_info(current_state.values)
-            except Exception as e:
-                print(f"Error: {e}")
-            continue
-        
-        if user_input.lower() == "summary":
-            try:
-                current_state = app.get_state(config)
-                summary = current_state.values.get("summary", "")
-                if summary:
-                    print(f"\n{'='*60}")
-                    print("[Conversation Summary]")
-                    print(f"{'='*60}")
-                    print(summary)
-                    print(f"{'='*60}\n")
-                else:
-                    print("\n[No summary yet]\n")
-            except Exception as e:
-                print(f"Error: {e}")
-            continue
-        
+
+        if user_input.lower() in {"exit", "quit", "q"}:
+            print("👋 Exiting. Bye!")
+            break
+
         if not user_input:
             continue
-        
+
+        # Append user message to local history
+        messages.append({"role": "user", "content": user_input})
+
+        # Build state
+        state: Dict[str, Any] = {
+            "messages": messages,
+        }
+        if employee_id:
+            state["employee_id"] = employee_id
+
+        # Run the LangGraph app with a configurable thread_id
         try:
-            response = app.invoke(
-                {"messages": [HumanMessage(content=user_input)]},
-                config=config
+            result_state = app.invoke(
+                state,
+                config={"configurable": {"thread_id": thread_id}},
             )
-            
-            last_message = response["messages"][-1]
-            print(f"\nBot: {last_message.content}")
-            
-            message_count = len(response["messages"])
-            has_summary = bool(response.get("summary"))
-            status = f"[{message_count} msgs"
-            if has_summary:
-                status += ", summarized"
-            status += "]"
-            print(status)
-            
         except Exception as e:
-            print(f"\nError: {e}")
-            import traceback
-            print(traceback.format_exc())
+            print(f"\n[ERROR] Something went wrong while running the graph: {e}")
+            continue
+
+        # Update local messages
+        messages = result_state.get("messages", messages)
+
+        # Extract & print assistant reply
+        assistant_text = extract_assistant_text(messages)
+        if not assistant_text:
+            assistant_text = "[No response generated]"
+
+        print(f"\nAssistant: {assistant_text}")
+
+        intent = result_state.get("intent")
+        needs_policy_lookup = result_state.get("needs_policy_lookup")
+        needs_employee_lookup = result_state.get("needs_employee_lookup")
+        routing_reasoning = result_state.get("routing_reasoning")
+        # Optional debug: routing info
+        print("\n[Debug] intent:", intent)
+        print("[Debug] needs_policy_lookup:", needs_policy_lookup)
+        print("[Debug] needs_employee_lookup:", needs_employee_lookup)
+        print("[Debug] routing_reasoning:", routing_reasoning)
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        print(f"\n[CRITICAL] Unhandled exception in main: {e}", file=sys.stderr)
+        sys.exit(1)

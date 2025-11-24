@@ -1,53 +1,49 @@
-"""Retrieval node for RAG"""
+# nodes/retrieval_node.py
+from typing import Any, Dict, List
+
 from models import ChatState
-from langchain_core.messages import HumanMessage
-from config import settings
+from services.vector_store_service import VectorStoreService
+
 
 class RetrievalNode:
-    """Handles document retrieval from vector store"""
-    
-    def __init__(self, vector_store_service):
-        self.vector_store = vector_store_service
-    
-    def __call__(self, state: ChatState) -> dict:
-        """
-        Retrieve relevant context from vector store
-        
-        Args:
-            state: Current chat state
-            
-        Returns:
-            Updated state with retrieved context
-        """
-        messages = state["messages"]
-        
-        # Get the latest user message
-        user_messages = [m for m in messages if isinstance(m, HumanMessage)]
-        if not user_messages:
-            return {}
-        
-        query = user_messages[-1].content
-        
-        # Retrieve relevant documents (without scores for now due to ChromaDB warning)
-        docs = self.vector_store.search(query, k=settings.TOP_K_RETRIEVAL)
-        
-        if docs:
-            # Format context with more detail
-            context_parts = []
-            for i, doc in enumerate(docs):
-                # Include metadata if available
-                metadata = doc.metadata if hasattr(doc, 'metadata') else {}
-                page_info = f"Page {metadata.get('page', '?')}" if metadata else ""
-                
-                context_parts.append(
-                    f"=== Document {i+1} {page_info} ===\n{doc.page_content}"
-                )
-            
-            context = "\n\n".join(context_parts)
-            
-            print(f"[Retrieved {len(docs)} relevant documents]")
-            
-            return {"retrieved_context": context}
-        else:
-            print("[No relevant documents found]")
-            return {"retrieved_context": ""}
+    """
+    Node that retrieves relevant leave policy chunks from the vector store.
+
+    Reads:
+      - state["messages"] (to get the latest user question)
+      - optionally state["intent"] (can be used to tweak behavior if you want)
+
+    Writes:
+      - state["policy_docs"]: list of raw text chunks
+      - state["policy_docs_metadata"]: list of metadata dicts (optional, for debugging)
+    """
+
+    def __init__(self, vector_store_service: VectorStoreService) -> None:
+        self.vs = vector_store_service
+
+    @staticmethod
+    def _extract_user_text(state: ChatState) -> str:
+        messages = state.get("messages", [])
+        if not messages:
+            return ""
+        last_msg = messages[-1]
+
+        if hasattr(last_msg, "content"):
+            return last_msg.content
+        if isinstance(last_msg, dict) and "content" in last_msg:
+            return last_msg["content"]
+        return str(last_msg)
+
+    def __call__(self, state: ChatState) -> ChatState:
+        query = self._extract_user_text(state)
+        if not query:
+            state["policy_docs"] = []
+            state["policy_docs_metadata"] = []
+            return state
+
+        docs = self.vs.similarity_search(query, k=4)
+
+        state["policy_docs"] = [d.page_content for d in docs]
+        state["policy_docs_metadata"] = [d.metadata for d in docs]
+
+        return state
